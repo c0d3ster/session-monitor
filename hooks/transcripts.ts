@@ -10,6 +10,11 @@ export type Live = {
   // The process id: the session file is named for it
   pid: number
   name: string
+  // Where the name came from: 'user' set it, 'auto' is a generated title, and
+  // '' is a placeholder such as the prompt a `claude --bg` chat was started with
+  nameSource: string
+  // A turn is running right now; `busy` also counts a job with work left to do
+  inTurn: boolean
   cwd: string
   kind: string
   busy: boolean
@@ -54,6 +59,8 @@ export type CacheInfo = {
 }
 
 export type LiveExtra = {
+  // The title Claude Code generated, from the transcript
+  title?: string
   tools: number
   lastTool: string
   subs: number

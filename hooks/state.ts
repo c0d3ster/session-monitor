@@ -12,6 +12,10 @@ export const hidden: { [id: string]: boolean } = {}
 // from any other id is not from an agent the engine spawned
 export const listedIds: { [id: string]: boolean } = {}
 
+// This chat's first prompt, and the generated titles already given their repo
+export const firstPrompt: { text: string } = { text: '' }
+export const titled: { [name: string]: boolean } = {}
+
 // Set once, from the hooks, so they live in an object that other modules can share
 export type Flags = { historyLoaded: boolean; seeded: boolean }
 export const flags: Flags = { historyLoaded: false, seeded: false }

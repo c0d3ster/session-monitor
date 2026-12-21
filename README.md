@@ -73,9 +73,11 @@ Copy the folder somewhere permanent (for example `~/mods/agent-monitor`) and add
 { "pluginConfigs": { "session-monitor": { "options": { "stepReports": "off" } } } }
 ```
 
+`repoTitles`: `on` (default) or `off`. When on, a chat's generated title gets its repo in front once the chat is idle (`nightlight: Merge open PR`), so the agents view, `/resume` and terminal tabs say which repo it is. The repo is the git checkout the chat runs in, or the one a slash command names when it is in or beside the chat's folder (`/review-prs nightlight`). A chat outside any checkout keeps its title. A name you set yourself is never changed.
+
 ## Other chats
 
-Below this session, the pane lists every other chat it finds (from `~/.claude/sessions/`): working chats first, then idle ones (shown by default; the idle chats button or `i` hides them). Each row reads `<o> ● name`, then its figures and cost. Press the name to open that chat's details.
+Below this session, the pane lists every other chat it finds (from `~/.claude/sessions/`) under its folder, the most recently started chat first and the folder with the newest chat on top. Working and idle chats sit together; the idle chats button or `i` hides the idle ones. Each row reads `<o> ● name`, then its figures and cost. Press the name to open that chat's details.
 
 - Status dot: working, idle, or handed off. A chat that handed its work to a background job (its session file has a `parkedJobId`) is shown as idle and labelled `handed off to <job name>`, not as working.
 - Working detection: a chat counts as working when its session file says busy or its transcript changed in the last 45 seconds. A background job whose `state.json` has a `needs` message (for example `send a prompt to start`) counts as idle and reads `waiting: <what it needs>`. Background jobs always report idle in their session file, so the transcript is what shows them working.
@@ -119,6 +121,7 @@ The focus helper (`scripts/focus-window.cjs`) runs on Windows (through `focus-wi
 ## Files
 
 - `hooks/register.ts`: the hooks and the pane
+- `hooks/folders.ts`: the chats by folder, and the repo in a title
 - `hooks/rows.ts`, `report.ts`, `transcripts.ts`, `format.ts`, `util.ts`, `constants.ts`, `limits.ts`, `state.ts`: agent rows and cost, the report, transcript readers, formatting and shared state. The state atoms stay in `register.ts`, because the engine needs each atom defined in the file that reads and writes it.
 - `scripts/`: focus helper, big-transcript reader, window cost reader
 - `hooks/plan.ts`: the posted plan, task matching and the flow bar
