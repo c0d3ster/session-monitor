@@ -554,9 +554,9 @@ const listed = (id: string, description: string, status: AgentInfo['status']): A
 })
 
 // Starts the session so the once-a-second sync is scheduled on a test clock
-const startSession = async ($: Engine, on: On): Promise<ReturnType<typeof mock.clock>> => {
+const startSession = async ($: Engine, on: On, env: Record<string, string> = {}): Promise<ReturnType<typeof mock.clock>> => {
   const clock = mock.clock(on)
-  mock.env(on, {})
+  mock.env(on, env)
   // What the start hook and the sync ask of the engine, answered plainly
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('tool.register', (_$, e) => ({ value: { tool: e.name } }))
@@ -657,4 +657,130 @@ test('a plan that reached done clears on the next prompt, and one still going st
   const ui = await $.ui.mount(PANE)
   expect((await ui.find({ type: 'Text', text: /^Plan$/ })) === undefined).toBe(true)
   await ui.unmount()
+})
+
+// Other chats on the machine, as their files in ~/.claude/sessions describe them
+type ChatFile = { sessionId: string; name: string; cwd: string; startedAt: number; status?: string; nameSource?: string }
+const withChats = (on: On, chats: ChatFile[], repos: string[] = ['/code/nightlight'], transcript = ''): void => {
+  on('session.id', () => ({ value: 'me' }))
+  on('fs.list', (_$, e) => {
+    const name = String(e.path).replace(/\\/g, '/')
+    if (/\.claude\/sessions$/.test(name)) return { value: chats.map((_c, i) => ({ name: i + 1 + '.json', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+    if (/\.claude\/projects\/[^/]+$/.test(name) && transcript) return { value: [{ name: 'me.jsonl', kind: 'file' as const, size: transcript.length, mtimeMs: 0, isLink: false }] }
+    if (/\.claude\//.test(name)) return { value: [] }
+    return { value: [] }
+  })
+  on('fs.exists', (_$, e) => ({ value: repos.some(repo => String(e.path).replace(/\\/g, '/').replace(/^[a-z]:/i, '').replace('/nightlight/..', '') === repo + '/.git') }))
+  on('fs.read', (_$, e) => {
+    if (transcript && /me\.jsonl$/.test(String(e.path))) return { value: transcript }
+    const at = /sessions[\\/](\d+)\.json$/.exec(String(e.path))
+    if (!at) throw new Error('no such file')
+    return { value: JSON.stringify(Object.assign({ kind: 'bg', status: 'idle' }, chats[Number(at[1]) - 1])) }
+  })
+}
+
+test('other chats are listed by folder, newest first, whether working or idle', async ($, on) => {
+  withChats(on, [
+    { sessionId: 'a', name: 'old alpha', cwd: 'C:\\code\\alpha', startedAt: 1000 },
+    { sessionId: 'b', name: 'only beta', cwd: '/code/beta', startedAt: 2000 },
+    { sessionId: 'c', name: 'new alpha', cwd: 'C:\\code\\alpha\\.claude\\worktrees\\x', startedAt: 3000, status: 'busy' },
+  ])
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  const ui = await $.ui.mount(PANE)
+  const text = JSON.stringify(await ui.drawn())
+  const order = ['"alpha"', 'new alpha', 'old alpha', '"beta"', 'only beta'].map(t => text.indexOf(t))
+  expect(order.every(at => at >= 0)).toBe(true)
+  expect(order).toEqual(order.slice().sort((x, y) => x - y))
+  expect((await ui.find({ type: 'Text', text: /^1 working · 1 idle$/ })) === undefined).toBe(false)
+  await ui.unmount()
+})
+
+const renames = (on: On): string[] => {
+  const seen: string[] = []
+  on('command.run', { command: 'rename' }, (_$, e) => {
+    seen.push(e.args)
+    return {}
+  })
+  return seen
+}
+const mine = (patch: Partial<ChatFile>): ChatFile =>
+  Object.assign({ sessionId: 'me', name: 'Merge open PR', cwd: '/code/nightlight', startedAt: 1, nameSource: 'auto' }, patch)
+
+test('a generated title gets its repo in front, once', async ($, on) => {
+  withChats(on, [mine({})])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  await clock.advance(2000)
+  expect(seen).toEqual(['nightlight: Merge open PR'])
+})
+
+test('a title that opens with the repo does not repeat it', async ($, on) => {
+  withChats(on, [mine({ name: 'Nightlight task planning' })])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual(['nightlight: task planning'])
+})
+
+test('a slash command that names a repo titles the chat with that repo', async ($, on) => {
+  withChats(on, [mine({ name: 'Review open PRs' })], ['/code/nightlight', '/code/rocket-jobs'])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await prompt($, '<command-message>review-prs</command-message> <command-name>/review-prs</command-name> <command-args>rocket-jobs overnight</command-args>')
+  await clock.advance(2000)
+  expect(seen).toEqual(['rocket-jobs: Review open PRs'])
+})
+
+test('a chat named for its prompt is titled from its transcript', async ($, on) => {
+  const line = JSON.stringify({ type: 'ai-title', aiTitle: 'Lockfile basics', sessionId: 'me' }) + '\n'
+  withChats(on, [mine({ name: 'what does a lockfile do?', nameSource: '' })], undefined, line)
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual([])
+  await clock.advance(2000)
+  await clock.advance(2000)
+  expect(seen).toEqual(['nightlight: Lockfile basics'])
+})
+
+test('a chat below the repo folder gets the repo', async ($, on) => {
+  withChats(on, [mine({ cwd: '/code/nightlight/docs/prd' })])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual(['nightlight: Merge open PR'])
+})
+
+test('a chat outside any repo keeps its title', async ($, on) => {
+  withChats(on, [mine({ cwd: '/home/me' })])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual([])
+})
+
+test('a name the person set is left alone', async ($, on) => {
+  withChats(on, [mine({ nameSource: 'user' })])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual([])
+})
+
+test('a chat still working is titled later', async ($, on) => {
+  withChats(on, [mine({ status: 'busy' })])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual([])
+})
+
+test('with repoTitles off no title is touched', { options: { repoTitles: 'off' } }, async ($, on) => {
+  withChats(on, [mine({})])
+  const seen = renames(on)
+  const clock = await startSession($, on, { HOME: '/home/me' })
+  await clock.advance(2000)
+  expect(seen).toEqual([])
 })

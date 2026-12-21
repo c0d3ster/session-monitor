@@ -7,10 +7,11 @@ import { CACHE_TTL_MS, CONVO_WORKING_MS, LONG_MS, LOOP_AT, MAX_REPORT_VIEW, MAX_
 import { bar, clock, clockText, cut, fileStamp, fmt, money, seconds, tokenLine, untilText } from './format'
 import { LIMIT_NAMES, PLAN_COST_EVERY_MS, planCost } from './limits'
 import { PHASES, TASK_MARKS, TASK_STATUSES, flowSteps, planAck, planForNextRun, readPlanReport, runOf, settleTasks, taskIdOf, taskStatus, waitingOn, withPlan, withoutTaskMark } from './plan'
+import { byFolder, checkoutsAbove, commandWords, folderName, repoTitle } from './folders'
 import { buildCsv, buildJson, buildReport, historyText, reportsDir, runSection } from './report'
 import { RATES, addSession, addTokens, bumpTool, colorOf, dismissFinished, elapsed, hasSteps, isActive, isDone, isFailed, marker, matches, merge, ordered, progressOf, readStepReport, rollup, statusWord, summarize, upsert, withStepBrief, withSteps } from './rows'
-import { alerted, flags, hidden, listedIds } from './state'
-import { cacheStats, focusProbe, isBusy, latestNote, latestPrompt, live, liveExtra, mainTtlMs, subsOf, toolStats, ttlLabel, turnProgress, turnTools, usageStats, usdOf } from './transcripts'
+import { alerted, firstPrompt, flags, hidden, listedIds, titled } from './state'
+import { cacheStats, focusProbe, isBusy, latestNote, latestPrompt, live, liveExtra, mainTtlMs, subsOf, titleFrom, toolStats, ttlLabel, turnProgress, turnTools, usageStats, usdOf } from './transcripts'
 import { isRecord, num, oneLine, parseJson, str } from './util'
 import type { CacheInfo, Live, LiveExtra } from './transcripts'
 
@@ -258,6 +259,29 @@ export const register: Register = (on, options) => {
     // it: the sessions the agents panel lists, and for the busy ones a light
     // look at their own transcript
     let scanning = false
+
+    // Puts the repo in front of this chat's generated title, once the chat is
+    // idle. The rename makes it a set name, so this runs once per chat. A slash
+    // command that names a folder here (`/review-prs nightlight`) is about that
+    // repo, whichever one the chat was started in.
+    const titleWithRepo = async (row: Live | undefined): Promise<void> => {
+      if (options.repoTitles === 'off' || !row || row.nameSource === 'user' || row.inTurn || row.spare) return
+      const title = row.nameSource === 'auto' ? row.name : liveExtra[row.id]?.title || ''
+      if (!title || titled[title]) return
+      titled[title] = true
+      try {
+        // Only a git checkout counts, so a chat in the home folder stays as it is
+        const words = commandWords(firstPrompt.text).filter(word => /^[\w.-]*\w$/.test(word))
+        const places = words.flatMap(word => [row.cwd + '/' + word, row.cwd + '/../' + word]).concat(checkoutsAbove(row.cwd))
+        for (const place of places) {
+          if (!(await $.fs.exists(place + '/.git').catch(() => false))) continue
+          await $.command.run({ command: 'rename', args: repoTitle(folderName(place), title) })
+          return
+        }
+      } catch (err) {
+        live.convoError = 'title: ' + oneLine(String(err), 80)
+      }
+    }
     $.clock.every(2000, async () => {
       if (scanning) return
       scanning = true
@@ -291,6 +315,8 @@ export const register: Register = (on, options) => {
             id: str(data.sessionId),
             pid: num(Number.parseInt(entry.name, 10)),
             name: str(data.name) || jobId || str(data.sessionId).slice(0, 8),
+            nameSource: str(data.nameSource),
+            inTurn: str(data.status) === 'busy',
             cwd: str(data.cwd),
             kind: str(data.kind),
             busy: parkedId === '' && (str(data.status) === 'busy' || (job !== undefined && str(job.state) === 'working' && needs === '')),
@@ -308,6 +334,7 @@ export const register: Register = (on, options) => {
         }
         live.sessions = rows
         live.mine = myId
+        void titleWithRepo(rows.filter(row => row.id === myId)[0])
         live.convoError = ''
 
         // Every session's transcript: tool calls, tokens, cost and the prompt
@@ -344,6 +371,7 @@ export const register: Register = (on, options) => {
                   usd: used.usd,
                   note: latestNote(text),
                   lastPrompt: latestPrompt(text),
+                  title: titleFrom(text),
                   size,
                   cache: cacheStats(text),
                 })
@@ -516,6 +544,7 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     // A turn with no typed prompt (a continuation) is part of the same run
     if (!e.text) return next(e)
+    if (!firstPrompt.text) firstPrompt.text = oneLine(e.text, 400)
 
     let previousPrompt = ''
     let previousAt = 0
@@ -878,7 +907,7 @@ export const register: Register = (on, options) => {
     })
 
     const summary = [
-      Text({ bold: true, color: 'cyan', children: [cut(sessionHeading, cols)] }),
+      Text({ bold: true, color: 'magenta', children: [cut(sessionHeading, cols)] }),
       Box({
         flexDirection: 'row',
         justifyContent: 'space-between',
@@ -888,7 +917,7 @@ export const register: Register = (on, options) => {
             flexDirection: 'row',
             columnGap: 2,
             children: [
-              Text({ bold: true, children: ['Agents'] }),
+              Text({ bold: true, color: 'magenta', children: ['Agents'] }),
               Text({ dimColor: true, children: [counts.join(' · ')] }),
             ],
           }),
@@ -1431,7 +1460,8 @@ export const register: Register = (on, options) => {
     // The cost sits at the right edge of each busy chat's title, like the idle rows
     const busyCost = (l: Live): string => (usdOf(l.id) > 0 ? '~' + money(usdOf(l.id)) : '')
     const busyCostW = busy.reduce((m, l) => Math.max(m, busyCost(l).length), 0)
-    const liveRows = busy.map(l => {
+    const rowOf: Record<string, ReturnType<typeof Box>> = {}
+    busy.forEach(l => {
       const c = liveExtra[l.id]
       const facts: string[] = []
       const tokens = l.tokens > 0 ? l.tokens : c ? c.tokIn + c.tokOut : 0
@@ -1454,7 +1484,7 @@ export const register: Register = (on, options) => {
             children: [cut('  ctx ' + fmt(ci.ctxTokens) + ' · ' + ci.hitPct + '% hit · ' + (lapse > 0 ? '~' + untilText(lapse) + ' of ' + ttlLabel(ci.ttlMs, ci.ttlKnown) : 'cache expired'), cols)],
           })
         : undefined
-      return Box({
+      rowOf[l.id] = Box({
         flexDirection: 'column',
         children: [
           Box({
@@ -1497,9 +1527,8 @@ export const register: Register = (on, options) => {
           .concat(v.openChat === l.id ? [chatDetail(l)] : []),
       })
     })
-    // Idle chats are still running processes, so "Idle chats" lists every one:
-    // live caches first (soonest to lapse on top), then lapsed ones, then chats
-    // with no readable request. Each chat's own transcript says when its latest
+    // Idle chats are still running processes, so every one is listed. Sorted by
+    // when their cache lapses to find the next one; the pane lists them by folder. Each chat's own transcript says when its latest
     // request was and whether its cache lasts 5 minutes or an hour.
     const idleEntries = others
       .filter(l => !isBusy(l, renderNow))
@@ -1542,7 +1571,7 @@ export const register: Register = (on, options) => {
     const roomForName = cols - rightW - ctxW - hitW - costW - 13
     const nameW = Math.min(widest(idleEntries.map(x => x.l.name)), Math.floor(cols / 2), roomForName)
     const aligned = nameW >= 10
-    const idleRows = idleEntries.map(x => {
+    if (v.showIdle !== false) idleEntries.forEach(x => {
       const { l, info, left, group } = x
       const color = group === 2 ? undefined : group === 1 ? 'red' : left / (info ? info.ttlMs : 1) >= 0.4 ? 'cyan' : left / (info ? info.ttlMs : 1) >= 0.15 ? 'yellow' : 'red'
       const name = aligned ? cut(l.name, nameW).padEnd(nameW) : cut(l.name, Math.max(10, Math.floor(cols / 3)))
@@ -1572,7 +1601,7 @@ export const register: Register = (on, options) => {
           Text({ children: [costText(x).padStart(costW)] }),
         ],
       })
-      return idleOpen ? Box({ flexDirection: 'column', children: [row, chatDetail(l)] }) : row
+      rowOf[l.id] = idleOpen ? Box({ flexDirection: 'column', children: [row, chatDetail(l)] }) : row
     })
     const idleSummary =
       idleEntries.length === 0
@@ -1595,7 +1624,25 @@ export const register: Register = (on, options) => {
                 Text({ children: [idleTotal] }),
               ],
             }),
-          ].concat(v.showIdle !== false ? idleRows : [])
+          ]
+
+    // One heading per folder, its chats newest first, working or idle
+    const folderRows = byFolder(others).flatMap(g => {
+      const shown = g.chats.map(l => rowOf[l.id]).filter(r => r !== undefined)
+      if (shown.length === 0) return []
+      const working = g.chats.filter(l => isBusy(l, renderNow)).length
+      const counts = [working > 0 ? working + ' working' : '', g.chats.length > working ? g.chats.length - working + ' idle' : ''].filter(Boolean).join(' · ')
+      return [
+        Box({
+          key: 'folder-' + g.key,
+          flexDirection: 'row',
+          columnGap: 1,
+          width: cols,
+          children: [Text({ bold: true, color: '#ff9f43', children: [cut(g.label, Math.max(10, cols - counts.length - 1))] }), Text({ dimColor: true, children: [counts] })],
+        }),
+        ...shown,
+      ]
+    })
 
     const convoSection = Box({
       flexDirection: 'column',
@@ -1605,7 +1652,7 @@ export const register: Register = (on, options) => {
           justifyContent: 'space-between',
           width: cols,
           children: [
-            Text({ bold: true, children: ['Other chats · ' + workingCount + ' working'] }),
+            Text({ bold: true, color: 'magenta', children: ['Other chats · ' + workingCount + ' working'] }),
             Text({ children: [othersUsd > 0 ? 'total ~' + money(othersUsd) : ''] }),
           ],
         }),
@@ -1619,9 +1666,8 @@ export const register: Register = (on, options) => {
           ],
         }),
       ].concat(
-        liveRows.length > 0 ? liveRows : [Text({ dimColor: true, children: ['nothing else working (' + others.length + ' other sessions found)'] })],
-        idleSection.length > 0 ? [Text({ children: [' '] })] : [],
         idleSection,
+        folderRows.length > 0 ? folderRows : [Text({ dimColor: true, children: ['nothing else working (' + others.length + ' other sessions found)'] })],
         live.convoError ? [Text({ color: 'red', wrap: 'wrap', children: ['scan problem: ' + live.convoError] })] : [],
         live.tickError ? [Text({ color: 'red', wrap: 'wrap', children: ['sync problem: ' + live.tickError] })] : [],
       ),
@@ -1681,7 +1727,7 @@ export const register: Register = (on, options) => {
                   flexDirection: 'row',
                   columnGap: 2,
                   children: [
-                    Text({ bold: true, children: ['Plan'] }),
+                    Text({ bold: true, color: 'magenta', children: ['Plan'] }),
                     Text({ dimColor: true, children: [cut(posted.title || '', Math.max(8, cols - 20))] }),
                   ],
                 }),
