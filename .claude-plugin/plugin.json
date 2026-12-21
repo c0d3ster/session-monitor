@@ -16,6 +16,16 @@
         "on",
         "off"
       ]
+    },
+    "repoTitles": {
+      "type": "string",
+      "title": "Put the repo in chat titles",
+      "description": "on puts the repo's name in front of the title Claude Code generates for a chat; a name you set yourself is never changed",
+      "default": "on",
+      "options": [
+        "on",
+        "off"
+      ]
     }
   }
 }
