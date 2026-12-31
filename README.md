@@ -49,6 +49,7 @@ Copy the folder somewhere permanent (for example `~/mods/agent-monitor`) and add
 - A new prompt starts a new run: agents that finished in earlier runs are cleared automatically. `c` clears them on demand. An agent that is queued or waiting (`◌`, yellow) has not finished: it stays listed, counts as running and is never shown as failed.
 - Step tool: the mod adds `mcp__session-monitor__step` (`done`, `total`, `note`) so a subagent can report its own steps. Only a subagent's call counts; the main session's is ignored, and a step report is not counted as a tool call. A running agent that reports shows a real bar (`40%`, `2/5 steps`, and `now: <step>`), held at 99% until it finishes; one that never reports keeps the estimate.
 - Plan: the mod adds `mcp__session-monitor__plan` so the main session can post its plan: a `title`, a `phase` (plan, design, tasks, review, done) and `tasks` with an `id`, `title`, `tier`, `dependsOn` and `status`. Calls send only what changed; tasks are matched by id, so a rename keeps a task's place and status, and a new title starts a new plan. A subagent's call is ignored. The pane shows a Plan section under the header: the title, tasks done, a flow bar (`✓ Plan › ✓ Design › Tasks 2/5 › Review › Done`), and every task with `○` planned, `●` running, `✓` done, `✗` failed or `–` skipped, its tier, what it still waits on (`after t2`), and its run's progress. The `orchestrate` skill tells the main session how to use it.
+- Workers: the mod ships four agents for the `orchestrate` skill, so it needs no other plugin. `session-monitor:investigator` (Sonnet) researches and reviews, and is told never to edit. `session-monitor:light` (Sonnet, low effort), `session-monitor:medium` (Opus, medium) and `session-monitor:heavy` (Opus, extra high) do the work. The skill picks the cheapest one likely to get a task right.
 - Task runs: a spawn whose description or prompt has `[task:<id>]` is linked to that plan task. The task then follows its newest run (running, done, failed), unless the main session posts a verdict (`done`, `failed`, `skipped`), which wins. The marker is left out of the agent's name. A task keeps how its last run ended after that run is cleared, and a plan that reached `done` clears on the next prompt.
 - Without step reports, progress is an estimate. Claude Code doesn't report how far through its work an agent is, so the bar is derived from tool calls and held under 95% until the agent finishes.
 
@@ -126,6 +127,7 @@ The focus helper (`scripts/focus-window.cjs`) runs on Windows (through `focus-wi
 - `scripts/`: focus helper, big-transcript reader, window cost reader
 - `hooks/plan.ts`: the posted plan, task matching and the flow bar
 - `skills/orchestrate/SKILL.md`: the orchestrator skill
+- `agents/`: the workers it hands tasks to
 - `tests/session-monitor.test.ts`: pane tests
 - `CHANGELOG.md`: what changed in each version
 
@@ -136,3 +138,7 @@ Check it with `claude plugin validate .` and `claude plugin test .`.
 Karl Adams wrote the original implementation, `agent-monitor`. Cody Douglass added the session monitor capabilities that turned it into `session-monitor`.
 
 The worker step tool and the reporting line added to subagent prompts were designed with [savvy-progress](https://github.com/johnnyvizz/claude-kit) by johnnyvizz as a reference. When both mods are installed, savvy-progress step reports also move this pane's progress bars.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
