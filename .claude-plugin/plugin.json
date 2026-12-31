@@ -5,6 +5,7 @@
   "author": {
     "name": "Karl Adams and Cody Douglass"
   },
+  "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
     "stepReports": {
