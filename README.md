@@ -85,6 +85,8 @@ Below this session, the pane lists every other chat it finds (from `~/.claude/se
 - Details block: folder, handoff, kind, started, latest prompt, idle time, latest activity, tool calls, agents, tokens, context and cache, and a problem line if the transcript can't be read. Only one chat is open at a time.
 - Cache by chat: context size, cache hit % and time left per chat, soonest to lapse first. Transcripts over 4 MiB are read from the tail (`scripts/big-transcript.cjs`).
 - Usage limits: the 5 hour, weekly and spend limits with an estimated cost, and a toast when one passes a threshold.
+- Limits at launch: Claude Code only learns the limits from an API response, so a new chat has none at first. Until it gets its own, the pane uses a reading another chat saved in the last 5 minutes, or asks Anthropic with the chat's own login (the figures `/usage` shows). The header then reads `limits as of 3:10pm`. Each chat saves its live figures whenever a response changes them, so the others start with them.
+- API billed: with an Admin API key in `ANTHROPIC_ADMIN_KEY`, My Plan adds what your API organization was billed this month (UTC), from the Usage and Cost Analytics API. This is Anthropic's figure (after discounts, before credits), not an estimate. Anthropic refreshes it every few hours, so the row says when the data is from. It refreshes every 15 minutes and is shared between chats. Create the key in the Claude Console under Settings > Admin keys (org admins only), then set it in your shell profile or in the `env` block of `~/.claude/settings.json`.
 
 ### Which chats get `<o>` (the eyeball)
 

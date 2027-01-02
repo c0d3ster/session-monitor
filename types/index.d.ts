@@ -71,6 +71,9 @@ export type SessionRow = {
   // Usage limit windows as the last response reported them (5 hour, week,
   // spend): percent used and when each resets. Empty off a subscription.
   limits?: Array<{ kind: string; pct: number; resetsAt?: number }>
+  // When `limits` was read, if it is not this chat's own (fetched at launch, or
+  // saved by another chat); absent for live figures
+  limitsAt?: number
   // The prompt that started the current run, and when
   runPrompt?: string
   runAt?: number
