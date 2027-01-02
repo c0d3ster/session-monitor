@@ -3,9 +3,9 @@
 // line, so a transcript of any size is read (the plugin API stops at 4 MiB).
 //
 //   node window-cost.cjs <projectsDir> '<json>'
-//   json: { windows: [{ name, start }], rates: [{ match, input, output }] }
-//   start is a millisecond timestamp; rates are dollars per million tokens, and
-//   a model that matches none is priced like the last entry.
+//   json: { windows: [{ name, start }], rates: [{ match, input, output, cacheRead? }], fallback? }
+//   start is a millisecond timestamp; rates are dollars per million tokens (cache
+//   reads 0.1x input when cacheRead is absent), and a model that matches none is priced like fallback.
 // Prints one line of JSON: { windows: { name: { usd, tokens } }, files, bytes, ms }.
 const fs = require('fs')
 const path = require('path')
@@ -15,8 +15,8 @@ const started = Date.now()
 const dir = process.argv[2]
 const spec = JSON.parse(process.argv[3] || '{}')
 const windows = Array.isArray(spec.windows) ? spec.windows : []
-const rates = (Array.isArray(spec.rates) ? spec.rates : []).map(r => ({ re: new RegExp(r.match, 'i'), input: r.input, output: r.output }))
-const fallback = { input: 3, output: 15 }
+const rates = (Array.isArray(spec.rates) ? spec.rates : []).map(r => ({ re: new RegExp(r.match, 'i'), input: r.input, output: r.output, cacheRead: r.cacheRead }))
+const fallback = spec.fallback && typeof spec.fallback.input === 'number' ? spec.fallback : { input: 4, output: 20, cacheRead: 0.2 }
 const earliest = windows.reduce((min, w) => Math.min(min, w.start), Infinity)
 
 const num = x => (typeof x === 'number' && isFinite(x) ? x : 0)
@@ -78,7 +78,7 @@ const costOf = (model, u) => {
   return (
     (num(u.input_tokens) * rate.input +
       num(u.cache_creation_input_tokens) * rate.input * 1.25 +
-      num(u.cache_read_input_tokens) * rate.input * 0.1 +
+      num(u.cache_read_input_tokens) * (typeof rate.cacheRead === 'number' ? rate.cacheRead : rate.input * 0.1) +
       num(u.output_tokens) * rate.output) /
     1000000
   )

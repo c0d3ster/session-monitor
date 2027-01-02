@@ -5,11 +5,31 @@ import type { AgentRow, PlanRow, RunRecord, SessionRow, StatsRow, ViewRow } from
 
 import { CACHE_TTL_MS, CONVO_WORKING_MS, LONG_MS, LOOP_AT, MAX_REPORT_VIEW, MAX_RUNS, MAX_TRANSCRIPT_BYTES, ORPHAN_MS, OTHER_STEP_TOOLS, PANE, PLAN_TOOL, SHOW_LOG, SHOW_TASKS, STEP_TOOL, WARN_CACHE_MS } from './constants'
 import { bar, clock, clockText, cut, fileStamp, fmt, money, seconds, tokenLine, untilText } from './format'
-import { LIMIT_NAMES, PLAN_COST_EVERY_MS, planCost } from './limits'
+import {
+  BILLED_EVERY_MS,
+  BILLED_MAX_PAGES,
+  BILLED_STORE_KEY,
+  BILLED_URL,
+  LIMIT_NAMES,
+  PLAN_COST_EVERY_MS,
+  PLAN_STORE_KEY,
+  PLAN_USAGE_EVERY_MS,
+  PLAN_USAGE_URL,
+  billed,
+  fetchedLimits,
+  limitsStale,
+  monthStart,
+  parsePlanUsage,
+  parseSavedBilled,
+  parseSavedLimits,
+  planCost,
+  sumCostPage,
+} from './limits'
+import type { LimitRow } from './limits'
 import { PHASES, TASK_MARKS, TASK_STATUSES, flowSteps, planAck, planForNextRun, readPlanReport, runOf, settleTasks, taskIdOf, taskStatus, waitingOn, withPlan, withoutTaskMark } from './plan'
 import { byFolder, checkoutsAbove, commandWords, folderName, repoTitle } from './folders'
 import { buildCsv, buildJson, buildReport, historyText, reportsDir, runSection } from './report'
-import { RATES, addSession, addTokens, bumpTool, colorOf, dismissFinished, elapsed, hasSteps, isActive, isDone, isFailed, marker, matches, merge, ordered, progressOf, readStepReport, rollup, statusWord, summarize, upsert, withStepBrief, withSteps } from './rows'
+import { FALLBACK_RATE, RATES, addSession, addTokens, bumpTool, colorOf, dismissFinished, elapsed, hasSteps, isActive, isDone, isFailed, marker, matches, merge, ordered, progressOf, readStepReport, rollup, statusWord, summarize, upsert, withStepBrief, withSteps } from './rows'
 import { alerted, firstPrompt, flags, hidden, listedIds, titled } from './state'
 import { cacheStats, focusProbe, isBusy, latestNote, latestPrompt, live, liveExtra, mainTtlMs, subsOf, titleFrom, toolStats, ttlLabel, turnProgress, turnTools, usageStats, usdOf } from './transcripts'
 import { isRecord, num, oneLine, parseJson, str } from './util'
@@ -137,9 +157,10 @@ export const register: Register = (on, options) => {
       if (windows.length === 0) return
       planCost.running = true
       try {
-        const rates = RATES.map(r => ({ match: r.match.source, input: r.input, output: r.output }))
+        const rates = RATES.map(r => ({ match: r.match.source, input: r.input, output: r.output, cacheRead: r.cacheRead }))
+        const fallback = { input: FALLBACK_RATE.input, output: FALLBACK_RATE.output, cacheRead: FALLBACK_RATE.cacheRead }
         const run = await $.process.run(
-          ['node', $.plugin.root + '/scripts/window-cost.cjs', home + '/.claude/projects', JSON.stringify({ windows, rates })],
+          ['node', $.plugin.root + '/scripts/window-cost.cjs', home + '/.claude/projects', JSON.stringify({ windows, rates, fallback })],
           { timeoutMs: 120000 },
         )
         const out = run.exitCode === 0 ? parseJson(run.stdout) : undefined
@@ -160,6 +181,98 @@ export const register: Register = (on, options) => {
       } finally {
         planCost.at = Date.now()
         planCost.running = false
+      }
+    }
+
+    // A reading another chat saved, taken when it is newer than ours
+    const adoptSavedLimits = async (): Promise<void> => {
+      const saved = parseSavedLimits(await $.store.get(PLAN_STORE_KEY))
+      if (saved && saved.at > fetchedLimits.at) {
+        fetchedLimits.limits = saved.limits
+        fetchedLimits.at = saved.at
+      }
+    }
+
+    // The 5-hour and weekly figures for a chat with none of its own yet: a
+    // fresh enough reading from the store, else Anthropic's answer for this
+    // login. At most every 5 minutes, and never while the chat has live figures.
+    const refreshPlanUsage = async (): Promise<void> => {
+      const now = Date.now()
+      if (fetchedLimits.running || fetchedLimits.live || now - fetchedLimits.triedAt < PLAN_USAGE_EVERY_MS) return
+      fetchedLimits.running = true
+      fetchedLimits.triedAt = now
+      try {
+        await adoptSavedLimits()
+        if (!limitsStale(fetchedLimits.limits, fetchedLimits.at, now)) return
+        const auth = await $.session.authorize()
+        // An API key login has no plan, so no plan limits: nothing to show
+        if (!auth || auth.kind !== 'bearer') {
+          fetchedLimits.error = auth ? '' : 'no Claude login'
+          return
+        }
+        const res = await $.http.fetch(PLAN_USAGE_URL, { headers: { 'anthropic-beta': 'oauth-2025-04-20' }, auth: auth.handle })
+        const body = res.ok ? parseJson(res.text) : undefined
+        const limits = body ? parsePlanUsage(body) : []
+        if (limits.length === 0) {
+          fetchedLimits.error = res.ok ? 'unreadable reply' : 'HTTP ' + res.status
+          return
+        }
+        fetchedLimits.limits = limits
+        fetchedLimits.at = Date.now()
+        fetchedLimits.error = ''
+        await $.store.set(PLAN_STORE_KEY, { limits, at: fetchedLimits.at })
+      } catch (err) {
+        fetchedLimits.error = oneLine(String(err), 80)
+      } finally {
+        fetchedLimits.running = false
+      }
+    }
+
+    // One page of the month's cost, then the next while there is one
+    const costPages = async (key: string, since: number, page: string | undefined, pages: number, cents: number): Promise<{ cents: number; refreshedAt?: number }> => {
+      const query = '?starting_at=' + encodeURIComponent(new Date(since).toISOString().replace('.000Z', 'Z')) + '&limit=1000' + (page ? '&page=' + encodeURIComponent(page) : '')
+      const res = await $.http.fetch(BILLED_URL + query, {
+        headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'analytics-usage-cost-2026-08-24' },
+      })
+      const body = parseJson(res.text)
+      if (!res.ok || !body) {
+        const err = body && isRecord(body.error) ? str(body.error.message) : ''
+        throw new Error('HTTP ' + res.status + (err ? ': ' + err : ''))
+      }
+      const sum = sumCostPage(body)
+      const total = cents + sum.cents
+      if (!sum.next || pages + 1 >= BILLED_MAX_PAGES) return { cents: total, refreshedAt: sum.refreshedAt }
+      const rest = await costPages(key, since, sum.next, pages + 1, total)
+      return { cents: rest.cents, refreshedAt: sum.refreshedAt }
+    }
+
+    // What the API organization has been billed this month, with the Admin
+    // API key in ANTHROPIC_ADMIN_KEY. At most every 15 minutes; a figure another
+    // chat saved in that time is used as it is.
+    const refreshBilled = async (): Promise<void> => {
+      const now = Date.now()
+      if (billed.running || now - billed.triedAt < BILLED_EVERY_MS) return
+      billed.triedAt = now
+      const key = await $.env.get('ANTHROPIC_ADMIN_KEY')
+      billed.hasKey = Boolean(key)
+      if (!key) return
+      billed.running = true
+      try {
+        const since = monthStart(now)
+        const saved = parseSavedBilled(await $.store.get(BILLED_STORE_KEY))
+        if (saved && saved.since === since && now - saved.at < BILLED_EVERY_MS) {
+          billed.value = saved
+          billed.error = ''
+          return
+        }
+        const sum = await costPages(key, since, undefined, 0, 0)
+        billed.value = { usd: sum.cents / 100, since, refreshedAt: sum.refreshedAt, at: Date.now() }
+        billed.error = ''
+        await $.store.set(BILLED_STORE_KEY, billed.value)
+      } catch (err) {
+        billed.error = oneLine(String(err), 80)
+      } finally {
+        billed.running = false
       }
     }
 
@@ -446,17 +559,34 @@ export const register: Register = (on, options) => {
     // 90%, once per window
     const syncUsage = async (): Promise<void> => {
       const usage = await $.session.usage()
+      const now = Date.now()
+      const liveLimits: LimitRow[] = usage.rateLimits.map(r => ({
+        kind: r.kind,
+        pct: num(r.percentUsed),
+        resetsAt: r.resetsAt ? Date.parse(r.resetsAt) : undefined,
+      }))
+      // This chat's own figures win, and are shared with the other chats each
+      // time a response changes them. Without them, the last reading known,
+      // dropping any window that has reset since.
+      fetchedLimits.live = liveLimits.length > 0
+      if (fetchedLimits.live) {
+        const json = JSON.stringify(liveLimits)
+        if (json !== fetchedLimits.liveJson) {
+          fetchedLimits.liveJson = json
+          fetchedLimits.limits = liveLimits
+          fetchedLimits.at = now
+          await $.store.set(PLAN_STORE_KEY, { limits: liveLimits, at: now })
+        }
+      }
+      const limits = fetchedLimits.live ? liveLimits : fetchedLimits.limits.filter(l => l.resetsAt === undefined || l.resetsAt > now)
       await update($, session, s =>
         Object.assign({}, s, {
           ctxPercent: usage.context.percent,
           ctxTokens: usage.context.tokens,
           ctxWindow: usage.context.window,
           usd: usage.cost ? usage.cost.usd : undefined,
-          limits: usage.rateLimits.map(r => ({
-            kind: r.kind,
-            pct: num(r.percentUsed),
-            resetsAt: r.resetsAt ? Date.parse(r.resetsAt) : undefined,
-          })),
+          limits,
+          limitsAt: fetchedLimits.live || limits.length === 0 ? undefined : fetchedLimits.at,
         }),
       )
       usage.rateLimits.forEach(r => {
@@ -513,6 +643,11 @@ export const register: Register = (on, options) => {
           live.tickError = part.name + ': ' + oneLine(String(err), 120)
         }
       }
+      // After the usage sync, which says whether this chat has limits of its
+      // own. Both throttle themselves and run off the timer, so a slow reply
+      // never holds up the redraw.
+      void refreshPlanUsage()
+      void refreshBilled()
       $.ui.invalidate('ui.render')
     })
 
@@ -982,9 +1117,37 @@ export const register: Register = (on, options) => {
           ],
         })
       })
+    // What the API organization was actually billed this month, when an Admin
+    // API key is set: Anthropic's figure, not an estimate, so no `~`
+    if (billed.hasKey) {
+      const b = billed.value
+      const asOf = b && b.refreshedAt !== undefined ? ' · as of ' + clockText(b.refreshedAt) : ''
+      const note = billed.error ? 'n/a: ' + billed.error : b ? 'this month' + asOf : 'loading…'
+      limitRows.push(
+        Box({
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          width: cols,
+          children: [
+            Box({
+              flexDirection: 'row',
+              columnGap: 1,
+              children: [
+                Text({ dimColor: true, children: ['API billed'.padEnd(10)] }),
+                Text({ dimColor: true, children: [cut(note, Math.max(8, cols - 24))] }),
+              ],
+            }),
+            Text({ children: [b ? '$' + b.usd.toFixed(2) : ''] }),
+          ],
+        }),
+      )
+    }
     // They head the pane, above the session's own figures: the account's, not the chat's
     if (limitRows.length > 0 && !agentsOnly) {
-      const costNote = planCost.error ? 'cost n/a: ' + planCost.error : Object.keys(planCost.usd).length > 0 ? 'cost = est. at API prices, this machine' : ''
+      const estNote = planCost.error ? 'cost n/a: ' + planCost.error : Object.keys(planCost.usd).length > 0 ? 'cost = est. at API prices, this machine' : ''
+      // Figures not from this chat's own responses say how old they are
+      const limitsNote = s.limitsAt !== undefined ? 'limits as of ' + clockText(s.limitsAt) : (s.limits || []).length === 0 && fetchedLimits.error ? 'limits n/a: ' + fetchedLimits.error : ''
+      const costNote = [limitsNote, estNote].filter(Boolean).join(' · ')
       const plan = [
         Box({
           flexDirection: 'row',

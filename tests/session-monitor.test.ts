@@ -2,6 +2,8 @@ import type { AgentInfo, AgentSpawnInput, CommandRunInput, On } from 'claude-cod
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
+import { costOf } from '../hooks/rows'
+
 // The full inputs the engine hands a hook, so a test names only what it cares about
 const commandInput = (command: string): CommandRunInput => ({
   command,
@@ -656,6 +658,95 @@ test('a plan that reached done clears on the next prompt, and one still going st
   expect(String((await $.tool.call(planCall({}))).result)).toBe('ok: phase none, 0 tasks (0 done)')
   const ui = await $.ui.mount(PANE)
   expect((await ui.find({ type: 'Text', text: /^Plan$/ })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('each model is priced at its own list rate', () => {
+  const million = { input_tokens: 1000000, output_tokens: 1000000, cache_read_input_tokens: 1000000 }
+  const costs = ['claude-opus-5-6', 'claude-opus-5', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-haiku-5-5'].map(model =>
+    costOf(model, million).toFixed(2),
+  )
+  expect(costs).toEqual(['24.20', '30.50', '12.10', '48.20', '60.25', '0.61'])
+})
+
+// The plan usage reply /usage reads, and one page of the cost report
+const PLAN_USAGE = {
+  five_hour: { utilization: 23.5, resets_at: '2099-01-01T05:00:00Z' },
+  seven_day: { utilization: 41, resets_at: '2099-01-05T00:00:00Z' },
+}
+const COST_PAGE = {
+  data: [{ cost: { amount: '1234.000000', currency: 'USD' } }, { cost: { amount: '66.000000', currency: 'USD' } }],
+  has_more: false,
+  data_refreshed_at: '2099-01-01T03:00:00Z',
+}
+const reply = (body: unknown): { value: { status: number; ok: boolean; headers: Record<string, string>; text: string } } => ({
+  value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) },
+})
+
+test('a chat with no limits of its own fetches them at launch with its login and shares them', async ($, on) => {
+  const urls: string[] = []
+  const auths: string[] = []
+  mock.store(on)
+  on('session.authorize', () => ({ value: { handle: 'login-handle', kind: 'bearer' } }))
+  on('http.fetch', (_$, e) => {
+    urls.push(e.url)
+    auths.push(e.init && e.init.auth ? e.init.auth : '')
+    return reply(PLAN_USAGE)
+  })
+  const clock = await startSession($, on)
+  await clock.advance(2000)
+  await clock.advance(1000)
+  expect(urls).toEqual(['https://api.anthropic.com/api/oauth/usage'])
+  expect(auths).toEqual(['login-handle'])
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /week limit/ })) === undefined).toBe(false)
+  expect((await ui.find({ type: 'Text', text: /^41%$/ })) === undefined).toBe(false)
+  expect((await ui.find({ type: 'Text', text: /limits as of/ })) === undefined).toBe(false)
+  // No Admin API key: no billed line
+  expect((await ui.find({ type: 'Text', text: /API billed/ })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('with an Admin API key the plan shows what the API organization was billed this month', async ($, on) => {
+  const headers: Array<Record<string, string>> = []
+  mock.store(on)
+  on('session.authorize', () => ({ value: { handle: 'k', kind: 'api-key' } }))
+  on('http.fetch', (_$, e) => {
+    if (e.url.indexOf('/analytics/cost') < 0) return reply({})
+    headers.push(e.init && e.init.headers ? e.init.headers : {})
+    expect(e.url).toMatch(/starting_at=\d{4}-\d{2}-01T00%3A00%3A00Z/)
+    return reply(COST_PAGE)
+  })
+  const clock = await startSession($, on, { ANTHROPIC_ADMIN_KEY: 'sk-ant-admin-test' })
+  await clock.advance(2000)
+  await clock.advance(1000)
+  expect(headers.length).toBe(1)
+  const first = headers[0] || {}
+  expect(first['x-api-key']).toBe('sk-ant-admin-test')
+  expect(first['anthropic-beta']).toBe('analytics-usage-cost-2026-08-24')
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /API billed/ })) === undefined).toBe(false)
+  // 1234 + 66 cents
+  expect((await ui.find({ type: 'Text', text: /^\$13\.00$/ })) === undefined).toBe(false)
+  await ui.unmount()
+})
+
+test('a recent reading another chat saved is shown at launch without fetching', async ($, on) => {
+  const urls: string[] = []
+  mock.store(on, {
+    planLimits: { limits: [{ kind: 'seven_day', pct: 57, resetsAt: Date.parse('2099-01-05T00:00:00Z') }], at: Date.now() },
+  })
+  on('session.authorize', () => ({ value: { handle: 'login-handle', kind: 'bearer' } }))
+  on('http.fetch', (_$, e) => {
+    urls.push(e.url)
+    return reply(PLAN_USAGE)
+  })
+  const clock = await startSession($, on)
+  await clock.advance(1000)
+  await clock.advance(1000)
+  expect(urls).toEqual([])
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /^57%$/ })) === undefined).toBe(false)
   await ui.unmount()
 })
 

@@ -4,14 +4,31 @@ import { seconds } from './format'
 import { hidden } from './state'
 import { num } from './util'
 
-// Estimated prices in dollars per million tokens. Claude Code does not report
-// what an agent cost, so per-agent cost is calculated from these and is an
-// estimate. Cache reads are billed at 0.1x input, cache writes at 1.25x.
-export const RATES: Array<{ match: RegExp; input: number; output: number }> = [
-  { match: /haiku/i, input: 1, output: 5 },
+// List prices in dollars per million tokens (Anthropic API, January 2027).
+// Claude Code does not report what an agent cost, so per-agent cost is
+// calculated from these and is an estimate. Cache writes are billed at 1.25x
+// input. Cache reads use the model's own rate where it is published, else 0.1x
+// input. First match wins, so each newer version sits above its family's
+// catch-all. Haiku 5.5 is priced at its rate for prompts up to 100K tokens.
+export type Rate = { match: RegExp; input: number; output: number; cacheRead?: number }
+export const RATES: Rate[] = [
+  { match: /(fable|mythos)-5-2/i, input: 8, output: 40, cacheRead: 0.2 },
+  { match: /(fable|mythos)-5-1/i, input: 10, output: 50, cacheRead: 0.25 },
+  { match: /fable|mythos/i, input: 10, output: 50 },
+  { match: /opus-5-[56]/i, input: 4, output: 20, cacheRead: 0.2 },
   { match: /opus/i, input: 5, output: 25 },
+  { match: /sonnet-5-[56]/i, input: 2, output: 10, cacheRead: 0.1 },
+  { match: /sonnet-5/i, input: 2, output: 10 },
   { match: /sonnet/i, input: 3, output: 15 },
+  { match: /haiku-5-5/i, input: 0.1, output: 0.5 },
+  { match: /haiku/i, input: 1, output: 5 },
 ]
+
+// A model none of the patterns know is most likely a new one: priced like the
+// current default, Opus 5.6
+export const FALLBACK_RATE: Rate = { match: /$^/, input: 4, output: 20, cacheRead: 0.2 }
+
+export const rateOf = (model: string | undefined): Rate => RATES.find(r => Boolean(model) && r.match.test(model || '')) || FALLBACK_RATE
 
 export const ARG_KEYS = ['command', 'file_path', 'pattern', 'url', 'query', 'description', 'prompt', 'path']
 
@@ -22,21 +39,15 @@ export type Usage = {
   cache_creation_input_tokens?: number
 }
 
-// What one model request cost, from the model name; unknown models are priced
-// like Sonnet
+// What one model request cost at list prices, from the model name
 export function costOf(model: string | undefined, u: Usage): number {
-  let rate = { input: 3, output: 15 }
-  for (const candidate of RATES) {
-    if (model && candidate.match.test(model)) {
-      rate = candidate
-      break
-    }
-  }
+  const rate = rateOf(model)
+  const cacheRead = rate.cacheRead === undefined ? rate.input * 0.1 : rate.cacheRead
   const perToken = 1 / 1000000
   return (
     (num(u.input_tokens) * rate.input +
       num(u.cache_creation_input_tokens) * rate.input * 1.25 +
-      num(u.cache_read_input_tokens) * rate.input * 0.1 +
+      num(u.cache_read_input_tokens) * cacheRead +
       num(u.output_tokens) * rate.output) *
     perToken
   )
