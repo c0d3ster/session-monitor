@@ -29,7 +29,7 @@ import type { LimitRow } from './limits'
 import { PHASES, TASK_MARKS, TASK_STATUSES, flowSteps, planAck, planForNextRun, readPlanReport, runOf, settleTasks, taskIdOf, taskStatus, waitingOn, withPlan, withoutTaskMark } from './plan'
 import { byFolder, checkoutsAbove, commandWords, folderName, repoTitle } from './folders'
 import { buildCsv, buildJson, buildReport, historyText, reportsDir, runSection } from './report'
-import { FALLBACK_RATE, RATES, addSession, addTokens, bumpTool, colorOf, dismissFinished, elapsed, hasSteps, isActive, isDone, isFailed, marker, matches, merge, ordered, progressOf, readStepReport, rollup, statusWord, summarize, upsert, withStepBrief, withSteps } from './rows'
+import { FALLBACK_RATE, RATES, addSession, addTokens, bumpTool, colorOf, countRepeat, dismissFinished, elapsed, hasSteps, isActive, isDone, isFailed, marker, matches, merge, ordered, progressOf, readStepReport, rollup, statusWord, summarize, upsert, withStepBrief, withSteps } from './rows'
 import { alerted, firstPrompt, flags, hidden, listedIds, titled } from './state'
 import { cacheStats, focusProbe, isBusy, latestNote, latestPrompt, live, liveExtra, mainTtlMs, subsOf, titleFrom, toolStats, ttlLabel, turnProgress, turnTools, usageStats, usdOf } from './transcripts'
 import { isRecord, num, oneLine, parseJson, str } from './util'
@@ -822,9 +822,10 @@ export const register: Register = (on, options) => {
 
     const rows = await read($, agents)
     const self = rows.filter(row => row.id === id)[0]
-    if (self && num(self.repeat) >= LOOP_AT && !alerted['loop-' + id + '-' + self.last]) {
+    const repeat = countRepeat(id, e)
+    if (self && repeat >= LOOP_AT && !alerted['loop-' + id + '-' + self.last]) {
       alerted['loop-' + id + '-' + self.last] = true
-      $.ui.toast(self.name + ' made the same call ' + self.repeat + ' times: ' + cut(self.last, 60))
+      $.ui.toast(self.name + ' made the same call ' + repeat + ' times: ' + cut(self.last, 60))
     }
 
     const result = await next(e)

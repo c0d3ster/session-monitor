@@ -32,8 +32,6 @@ export type AgentRow = {
   // Tool calls that came back as errors, and the latest error
   errors?: number
   lastError?: string
-  // How many times in a row it made the same tool call
-  repeat?: number
   // What the agent itself reported through the step tool: steps done out of
   // planned, and the step in progress
   stepDone?: number

@@ -59,7 +59,7 @@ Copy the folder somewhere permanent (for example `~/mods/agent-monitor`) and add
 
 - Cost: each subagent shows an estimated dollar cost and its model, calculated from list prices (Claude Code doesn't report per-agent cost). The header cost is the session's real figure.
 - Needs attention: failed or stopped agents and agents whose tool calls returned errors are listed at the top with the latest error.
-- Alerts (toasts, once each): an agent running over 3 minutes, an agent that fails, the same tool call made 5 times in a row, and the cache about to expire (60 s left).
+- Alerts (toasts, once each): an agent running over 3 minutes, an agent that fails, the same tool call with the same arguments made 10 times in a row, and the cache about to expire (60 s left).
 - Branches: an agent with subagents shows their combined tokens and cost.
 - Filter and search: `f` cycles all / running / failed; the search box matches agent names, types, tasks, results and tool calls.
 - Learned progress: after two or more agents of a type finish, the progress bar uses their average call count instead of the default curve.

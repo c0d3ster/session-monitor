@@ -661,6 +661,24 @@ test('a plan that reached done clears on the next prompt, and one still going st
   await ui.unmount()
 })
 
+test('only the same call with the same arguments 10 times in a row raises the loop alert', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_$, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: 'ok' }))
+  const edit = (n: number): Promise<unknown> =>
+    $.tool.call({ tool: 'Edit', file_path: '/code/a.ts', old_string: 'line ' + n, new_string: 'line ' + n + '!' })
+  const run = (n: number): Promise<unknown> => $.tool.call({ tool: 'Bash', command: 'npm test', description: 'try ' + n })
+  const turns = Array.from({ length: 12 }, (_, i) => i)
+  for (const n of turns) await edit(n)
+  for (const n of turns.slice(0, 9)) await run(n)
+  expect(toasts.filter(t => /same call/.test(t))).toEqual([])
+  for (const n of turns.slice(9)) await run(n)
+  expect(toasts.filter(t => /same call/.test(t))).toEqual(['main session made the same call 10 times: Bash npm test'])
+})
+
 test('each model is priced at its own list rate', () => {
   const million = { input_tokens: 1000000, output_tokens: 1000000, cache_read_input_tokens: 1000000 }
   const costs = ['claude-opus-5-6', 'claude-opus-5', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-haiku-5-5'].map(model =>

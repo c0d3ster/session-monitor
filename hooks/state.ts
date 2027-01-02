@@ -3,6 +3,10 @@
 // Alerts already shown, so each fires once
 export const alerted: { [key: string]: boolean } = {}
 
+// Each agent's latest tool call, arguments included, and how many times in a
+// row it has made it
+export const lastCalls: { [id: string]: { key: string; count: number } } = {}
+
 // Agents the person has cleared, so the once-a-second sync from
 // $.agent.list() (which lists every agent of the session, finished ones too)
 // does not bring them back. Starts over when the mod reloads.
