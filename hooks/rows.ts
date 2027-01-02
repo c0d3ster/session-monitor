@@ -1,7 +1,7 @@
 import type { AgentRow, SessionRow, StatsRow } from '../types'
 import { MAX_LOG, MAX_ROWS, STEP_BRIEF, STEP_MIN_PROMPT, STEP_SKIP_TYPES } from './constants'
 import { seconds } from './format'
-import { hidden } from './state'
+import { hidden, lastCalls } from './state'
 import { num } from './util'
 
 // List prices in dollars per million tokens (Anthropic API, January 2027).
@@ -130,6 +130,20 @@ export function withSteps(list: AgentRow[], id: string, report: StepReport): Age
   })
 }
 
+// Argument names that do not change what a call does: the ids the engine tags it
+// with, and the caller's own label for it
+const LABEL_KEYS = ['agentId', 'tool_use_id', 'description']
+
+// How many times in a row `id` has made this exact call. All of its arguments
+// count, so five edits to one file are five different calls.
+export const countRepeat = (id: string, call: Record<string, unknown>): number => {
+  const key = JSON.stringify(call, (name, value: unknown) => (LABEL_KEYS.indexOf(name) >= 0 ? undefined : value))
+  const previous = lastCalls[id]
+  const count = previous && previous.key === key ? previous.count + 1 : 1
+  lastCalls[id] = { key, count }
+  return count
+}
+
 // Counts one tool call against `id` and adds it to that agent's log
 export function bumpTool(list: AgentRow[], id: string, tool: string, detail: string): AgentRow[] {
   const existing = list.filter(row => row.id === id)[0]
@@ -140,7 +154,6 @@ export function bumpTool(list: AgentRow[], id: string, tool: string, detail: str
   const what = tool + (detail ? ' ' + detail : '')
   const patch: Partial<AgentRow> = {
     tools: base.tools + 1,
-    repeat: base.last === what ? num(base.repeat) + 1 : 1,
     last: what,
     log: base.log.concat([entry]).slice(-MAX_LOG),
     byTool,

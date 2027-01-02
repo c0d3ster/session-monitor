@@ -4,7 +4,8 @@ export const MAX_LOG = 40
 export const SHOW_LOG = 12
 export const MAX_RUNS = 10
 export const LONG_MS = 3 * 60 * 1000
-export const LOOP_AT = 5
+// The same call, arguments included, this many times in a row: likely a loop
+export const LOOP_AT = 10
 export const WARN_CACHE_MS = 60 * 1000
 export const MAX_REPORT_VIEW = 9500
 export const ORPHAN_MS = 20 * 1000
